@@ -1,3 +1,4 @@
+// Modified from zed-industries/zed@69e21302 (crates/gpui): key events carry the native key code.
 use crate::{
     Bounds, Capslock, Context, Empty, IntoElement, Keystroke, Modifiers, Pixels, Point, Render,
     Window, point, seal::Sealed,
@@ -25,6 +26,10 @@ pub struct KeyDownEvent {
 
     /// Whether the key is currently held down.
     pub is_held: bool,
+
+    /// The platform's code for the physical key, when it has one: macOS's virtual key code
+    /// (`kVK_*`, `NSEvent.keyCode`). For a host passing keys on to an embedded engine (CEF).
+    pub native_key_code: Option<u16>,
 }
 
 impl Sealed for KeyDownEvent {}
@@ -40,6 +45,10 @@ impl KeyEvent for KeyDownEvent {}
 pub struct KeyUpEvent {
     /// The keystroke that was released.
     pub keystroke: Keystroke,
+
+    /// The platform's code for the physical key, when it has one: macOS's virtual key code
+    /// (`kVK_*`, `NSEvent.keyCode`). For a host passing keys on to an embedded engine (CEF).
+    pub native_key_code: Option<u16>,
 }
 
 impl Sealed for KeyUpEvent {}

@@ -1,3 +1,4 @@
+// Modified from zed-industries/zed@69e21302 (crates/gpui): key events carry the native key code.
 use std::rc::Rc;
 
 use ::util::ResultExt;
@@ -333,6 +334,7 @@ impl WindowsWindowInner {
             PlatformInput::KeyDown(KeyDownEvent {
                 keystroke,
                 is_held: lparam.0 & (0x1 << 30) > 0,
+                native_key_code: None,
             })
         })?;
         let mut func = lock.callbacks.input.take()?;
@@ -356,7 +358,10 @@ impl WindowsWindowInner {
     fn handle_syskeyup_msg(&self, handle: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
         let mut lock = self.state.borrow_mut();
         let input = handle_key_event(handle, wparam, lparam, &mut lock, |keystroke| {
-            PlatformInput::KeyUp(KeyUpEvent { keystroke })
+            PlatformInput::KeyUp(KeyUpEvent {
+                keystroke,
+                native_key_code: None,
+            })
         })?;
         let mut func = lock.callbacks.input.take()?;
         drop(lock);
@@ -375,6 +380,7 @@ impl WindowsWindowInner {
             PlatformInput::KeyDown(KeyDownEvent {
                 keystroke,
                 is_held: lparam.0 & (0x1 << 30) > 0,
+                native_key_code: None,
             })
         }) else {
             return Some(1);
@@ -409,7 +415,10 @@ impl WindowsWindowInner {
     fn handle_keyup_msg(&self, handle: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
         let mut lock = self.state.borrow_mut();
         let Some(input) = handle_key_event(handle, wparam, lparam, &mut lock, |keystroke| {
-            PlatformInput::KeyUp(KeyUpEvent { keystroke })
+            PlatformInput::KeyUp(KeyUpEvent {
+                keystroke,
+                native_key_code: None,
+            })
         }) else {
             return Some(1);
         };

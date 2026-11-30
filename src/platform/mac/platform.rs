@@ -1,3 +1,4 @@
+// Modified from zed-industries/zed@69e21302 (crates/gpui): the app speaks Chromium's CrAppProtocol.
 use super::{
     BoolExt, MacKeyboardLayout, MacKeyboardMapper,
     attributed_string::{NSAttributedString, NSMutableAttributedString},
@@ -57,7 +58,10 @@ use std::{
     ptr,
     rc::Rc,
     slice, str,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use strum::IntoEnumIterator;
 use util::ResultExt;
@@ -69,12 +73,46 @@ const MAC_PLATFORM_IVAR: &str = "platform";
 static mut APP_CLASS: *const Class = ptr::null();
 static mut APP_DELEGATE_CLASS: *const Class = ptr::null();
 
+/// Whether NSApp is inside -sendEvent:, for `CrAppProtocol`.
+static HANDLING_SEND_EVENT: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn is_handling_send_event(_: &Object, _: Sel) -> BOOL {
+    HANDLING_SEND_EVENT.load(Ordering::Relaxed) as BOOL
+}
+
+extern "C" fn set_handling_send_event(_: &mut Object, _: Sel, handling: BOOL) {
+    HANDLING_SEND_EVENT.store(handling == YES, Ordering::Relaxed);
+}
+
+/// NSApplication's own -sendEvent:, flagged while it runs (nested calls keep the outer value).
+extern "C" fn send_event(this: &mut Object, _: Sel, event: id) {
+    let was = HANDLING_SEND_EVENT.swap(true, Ordering::Relaxed);
+    unsafe {
+        let _: () = msg_send![super(this, class!(NSApplication)), sendEvent: event];
+    }
+    HANDLING_SEND_EVENT.store(was, Ordering::Relaxed);
+}
+
 #[ctor]
 unsafe fn build_classes() {
     unsafe {
         APP_CLASS = {
             let mut decl = ClassDecl::new("GPUIApplication", class!(NSApplication)).unwrap();
             decl.add_ivar::<*mut c_void>(MAC_PLATFORM_IVAR);
+            // Chromium (CEF) asks NSApp whether it is inside -sendEvent: (`CrAppProtocol`);
+            // without these it hangs at start.
+            decl.add_method(
+                sel!(isHandlingSendEvent),
+                is_handling_send_event as extern "C" fn(&Object, Sel) -> BOOL,
+            );
+            decl.add_method(
+                sel!(setHandlingSendEvent:),
+                set_handling_send_event as extern "C" fn(&mut Object, Sel, BOOL),
+            );
+            decl.add_method(
+                sel!(sendEvent:),
+                send_event as extern "C" fn(&mut Object, Sel, id),
+            );
             decl.register()
         }
     };
