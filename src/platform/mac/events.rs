@@ -131,9 +131,11 @@ impl PlatformInput {
                 NSEventType::NSKeyDown => Some(Self::KeyDown(KeyDownEvent {
                     keystroke: parse_keystroke(native_event),
                     is_held: native_event.isARepeat() == YES,
+                    native_key_code: Some(native_event.keyCode()),
                 })),
                 NSEventType::NSKeyUp => Some(Self::KeyUp(KeyUpEvent {
                     keystroke: parse_keystroke(native_event),
+                    native_key_code: Some(native_event.keyCode()),
                 })),
                 NSEventType::NSLeftMouseDown
                 | NSEventType::NSRightMouseDown

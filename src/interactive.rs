@@ -25,6 +25,10 @@ pub struct KeyDownEvent {
 
     /// Whether the key is currently held down.
     pub is_held: bool,
+
+    /// The platform's code for the physical key, when it has one: macOS's virtual key code
+    /// (`kVK_*`, `NSEvent.keyCode`). For a host passing keys on to an embedded engine (CEF).
+    pub native_key_code: Option<u16>,
 }
 
 impl Sealed for KeyDownEvent {}
@@ -40,6 +44,10 @@ impl KeyEvent for KeyDownEvent {}
 pub struct KeyUpEvent {
     /// The keystroke that was released.
     pub keystroke: Keystroke,
+
+    /// The platform's code for the physical key, when it has one: macOS's virtual key code
+    /// (`kVK_*`, `NSEvent.keyCode`). For a host passing keys on to an embedded engine (CEF).
+    pub native_key_code: Option<u16>,
 }
 
 impl Sealed for KeyUpEvent {}
