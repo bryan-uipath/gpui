@@ -1,4 +1,4 @@
-// Modified from zed-industries/zed@69e21302 (crates/gpui): key events carry the native key code; a frame may be presented at once (`draw_and_present`).
+// Modified from zed-industries/zed@69e21302 (crates/gpui): key events carry the native key code.
 #[cfg(any(feature = "inspector", debug_assertions))]
 use crate::Inspector;
 use crate::{
@@ -2002,14 +2002,6 @@ impl Window {
             self.mark_view_dirty(entity);
         }
         self.invalidator.replace_views(views);
-    }
-
-    /// Draws the window and presents it now, not at the next display-link tick.
-    pub fn draw_and_present(&mut self, cx: &mut App) {
-        let arena_clear_needed = self.draw(cx);
-        self.platform_window.draw_now(&self.rendered_frame.scene);
-        self.needs_present.set(false);
-        arena_clear_needed.clear();
     }
 
     #[profiling::function]

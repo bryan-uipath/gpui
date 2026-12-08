@@ -1,4 +1,3 @@
-// Modified from zed-industries/zed@69e21302 (crates/gpui): a frame may be presented at once (`draw_now`).
 mod app_menu;
 mod keyboard;
 mod keystroke;
@@ -499,10 +498,6 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn on_close(&self, callback: Box<dyn FnOnce()>);
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
     fn draw(&self, scene: &Scene);
-    /// Draws `scene` and presents it in the current transaction: shown at the next refresh.
-    fn draw_now(&self, scene: &Scene) {
-        self.draw(scene)
-    }
     fn completed_frame(&self) {}
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
 

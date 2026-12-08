@@ -1,4 +1,4 @@
-// Modified from zed-industries/zed@69e21302 (crates/gpui): key events carry the native key code; a frame may be presented at once (`draw_and_present`).
+// Modified from zed-industries/zed@69e21302 (crates/gpui): key events carry the native key code; `displayLayer:` pauses the display link, not a new one each call.
 use super::{BoolExt, MacDisplay, NSRange, NSStringExt, ns_string, renderer};
 use crate::{
     AnyWindowHandle, Bounds, Capslock, DisplayLink, ExternalPaths, FileDropEvent,
@@ -496,6 +496,20 @@ impl MacWindowState {
 
     fn stop_display_link(&mut self) {
         self.display_link = None;
+    }
+
+    /// Pauses the display link, kept for `resume_display_link`: a new one each time leaks the old.
+    fn pause_display_link(&mut self) {
+        if let Some(display_link) = self.display_link.as_mut() {
+            display_link.stop().log_err();
+        }
+    }
+
+    fn resume_display_link(&mut self) {
+        match self.display_link.as_mut() {
+            Some(display_link) => display_link.start().log_err().unwrap_or_default(),
+            None => self.start_display_link(),
+        }
     }
 
     fn is_maximized(&self) -> bool {
@@ -1475,15 +1489,6 @@ impl PlatformWindow for MacWindow {
         this.renderer.draw(scene);
     }
 
-    fn draw_now(&self, scene: &crate::Scene) {
-        let mut this = self.0.lock();
-        #[cfg(not(feature = "macos-blade"))]
-        this.renderer.set_presents_with_transaction(true);
-        this.renderer.draw(scene);
-        #[cfg(not(feature = "macos-blade"))]
-        this.renderer.set_presents_with_transaction(false);
-    }
-
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         self.0.lock().renderer.sprite_atlas().clone()
     }
@@ -2149,7 +2154,7 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
     if let Some(mut callback) = lock.request_frame_callback.take() {
         #[cfg(not(feature = "macos-blade"))]
         lock.renderer.set_presents_with_transaction(true);
-        lock.stop_display_link();
+        lock.pause_display_link();
         drop(lock);
         callback(Default::default());
 
@@ -2157,7 +2162,7 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
         lock.request_frame_callback = Some(callback);
         #[cfg(not(feature = "macos-blade"))]
         lock.renderer.set_presents_with_transaction(false);
-        lock.start_display_link();
+        lock.resume_display_link();
     }
 }
 
