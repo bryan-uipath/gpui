@@ -1,4 +1,4 @@
-// Modified from zed-industries/zed@69e21302 (crates/gpui): key events carry the native key code.
+// Modified from zed-industries/zed@69e21302 (crates/gpui): key events carry the native key code; a frame may be presented at once (`draw_and_present`).
 use super::{BoolExt, MacDisplay, NSRange, NSStringExt, ns_string, renderer};
 use crate::{
     AnyWindowHandle, Bounds, Capslock, DisplayLink, ExternalPaths, FileDropEvent,
@@ -1473,6 +1473,15 @@ impl PlatformWindow for MacWindow {
     fn draw(&self, scene: &crate::Scene) {
         let mut this = self.0.lock();
         this.renderer.draw(scene);
+    }
+
+    fn draw_now(&self, scene: &crate::Scene) {
+        let mut this = self.0.lock();
+        #[cfg(not(feature = "macos-blade"))]
+        this.renderer.set_presents_with_transaction(true);
+        this.renderer.draw(scene);
+        #[cfg(not(feature = "macos-blade"))]
+        this.renderer.set_presents_with_transaction(false);
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
