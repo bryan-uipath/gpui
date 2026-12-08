@@ -498,17 +498,31 @@ impl MacWindowState {
         self.display_link = None;
     }
 
-    /// Pauses the display link, kept for `resume_display_link`: a new one each time leaks the old.
-    fn pause_display_link(&mut self) {
-        if let Some(display_link) = self.display_link.as_mut() {
-            display_link.stop().log_err();
-        }
+    /// Takes the display link out, paused, for `resume_display_link`: a new one each time leaks
+    /// the old.
+    fn pause_display_link(&mut self) -> Option<DisplayLink> {
+        let mut paused = self.display_link.take()?;
+        paused.stop().log_err();
+        Some(paused)
     }
 
-    fn resume_display_link(&mut self) {
-        match self.display_link.as_mut() {
-            Some(display_link) => display_link.start().log_err().unwrap_or_default(),
-            None => self.start_display_link(),
+    /// The `paused` link back and running, unless a new one was made meanwhile (a screen change)
+    /// or the window is no longer visible (then a new one if visible, as `start_display_link`).
+    fn resume_display_link(&mut self, paused: Option<DisplayLink>) {
+        if self.display_link.is_some() {
+            return;
+        }
+        let visible = unsafe {
+            self.native_window
+                .occlusionState()
+                .contains(NSWindowOcclusionState::NSWindowOcclusionStateVisible)
+        };
+        match paused {
+            Some(mut link) if visible => {
+                link.start().log_err();
+                self.display_link = Some(link);
+            }
+            _ => self.start_display_link(),
         }
     }
 
@@ -2154,7 +2168,7 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
     if let Some(mut callback) = lock.request_frame_callback.take() {
         #[cfg(not(feature = "macos-blade"))]
         lock.renderer.set_presents_with_transaction(true);
-        lock.pause_display_link();
+        let paused = lock.pause_display_link();
         drop(lock);
         callback(Default::default());
 
@@ -2162,7 +2176,7 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
         lock.request_frame_callback = Some(callback);
         #[cfg(not(feature = "macos-blade"))]
         lock.renderer.set_presents_with_transaction(false);
-        lock.resume_display_link();
+        lock.resume_display_link(paused);
     }
 }
 
