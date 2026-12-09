@@ -877,9 +877,11 @@ fragment float4 surface_fragment(SurfaceFragmentInput input [[stage_in]],
                                  constant uint *kind
                                  [[buffer(SurfaceInputIndex_Kind)]]) {
   constexpr sampler texture_sampler(mag_filter::linear, min_filter::linear);
-  // A BGRA picture: as it is, its alpha straight (the pipeline blends by it).
+  // A BGRA picture: Core Video's, premultiplied (Chromium's, ScreenCaptureKit's), made straight:
+  // the pipeline blends by alpha. A see-through page's glow keeps its brightness.
   if (*kind == 1) {
-    return y_texture.sample(texture_sampler, input.texture_position);
+    float4 color = y_texture.sample(texture_sampler, input.texture_position);
+    return color.a > 0.0 ? float4(color.rgb / color.a, color.a) : float4(0.0);
   }
   const float4x4 ycbcrToRGBTransform =
       float4x4(float4(+1.0000f, +1.0000f, +1.0000f, +0.0000f),
