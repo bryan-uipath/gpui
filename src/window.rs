@@ -1367,7 +1367,9 @@ impl Window {
     /// A frame is owed: a view notified or the window refreshed, a drawn scene not yet presented,
     /// or a callback waiting for the next frame (an animation's).
     pub fn wants_frame(&self) -> bool {
-        self.invalidator.is_dirty() || self.needs_present.get() || !self.next_frame_callbacks.borrow().is_empty()
+        self.invalidator.is_dirty()
+            || self.needs_present.get()
+            || !self.next_frame_callbacks.borrow().is_empty()
     }
 
     /// Mark the window as dirty, scheduling it to be redrawn on the next frame.
