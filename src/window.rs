@@ -1,4 +1,4 @@
-// Modified from zed-industries/zed@69e21302 (crates/gpui): key events carry the native key code; `is_dirty` says a frame is wanted.
+// Modified from zed-industries/zed@69e21302 (crates/gpui): key events carry the native key code; `wants_frame` says a frame is wanted.
 #[cfg(any(feature = "inspector", debug_assertions))]
 use crate::Inspector;
 use crate::{
@@ -1364,9 +1364,10 @@ impl Window {
         self.handle
     }
 
-    /// Something asked for a frame not yet drawn: a view notified, the window refreshed.
-    pub fn is_dirty(&self) -> bool {
-        self.invalidator.is_dirty()
+    /// A frame is owed: a view notified or the window refreshed, a drawn scene not yet presented,
+    /// or a callback waiting for the next frame (an animation's).
+    pub fn wants_frame(&self) -> bool {
+        self.invalidator.is_dirty() || self.needs_present.get() || !self.next_frame_callbacks.borrow().is_empty()
     }
 
     /// Mark the window as dirty, scheduling it to be redrawn on the next frame.
