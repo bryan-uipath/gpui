@@ -1,4 +1,4 @@
-// Modified from zed-industries/zed@69e21302 (crates/gpui): key events carry the native key code; `displayLayer:` pauses the display link, not a new one each call.
+// Modified from zed-industries/zed@69e21302 (crates/gpui): key events carry the native key code; `displayLayer:` leaves the display link running.
 use super::{BoolExt, MacDisplay, NSRange, NSStringExt, ns_string, renderer};
 use crate::{
     AnyWindowHandle, Bounds, Capslock, DisplayLink, ExternalPaths, FileDropEvent,
@@ -496,34 +496,6 @@ impl MacWindowState {
 
     fn stop_display_link(&mut self) {
         self.display_link = None;
-    }
-
-    /// Takes the display link out, paused, for `resume_display_link`: a new one each time leaks
-    /// the old.
-    fn pause_display_link(&mut self) -> Option<DisplayLink> {
-        let mut paused = self.display_link.take()?;
-        paused.stop().log_err();
-        Some(paused)
-    }
-
-    /// The `paused` link back and running, unless a new one was made meanwhile (a screen change)
-    /// or the window is no longer visible (then a new one if visible, as `start_display_link`).
-    fn resume_display_link(&mut self, paused: Option<DisplayLink>) {
-        if self.display_link.is_some() {
-            return;
-        }
-        let visible = unsafe {
-            self.native_window
-                .occlusionState()
-                .contains(NSWindowOcclusionState::NSWindowOcclusionStateVisible)
-        };
-        match paused {
-            Some(mut link) if visible => {
-                link.start().log_err();
-                self.display_link = Some(link);
-            }
-            _ => self.start_display_link(),
-        }
     }
 
     fn is_maximized(&self) -> bool {
@@ -2168,7 +2140,8 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
     if let Some(mut callback) = lock.request_frame_callback.take() {
         #[cfg(not(feature = "macos-blade"))]
         lock.renderer.set_presents_with_transaction(true);
-        let paused = lock.pause_display_link();
+        // The display link runs on: its ticks are the main thread's too, never during this frame.
+        // Stopped and started on each call (a page's paint, 60 a second), it could stay stopped.
         drop(lock);
         callback(Default::default());
 
@@ -2176,7 +2149,6 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
         lock.request_frame_callback = Some(callback);
         #[cfg(not(feature = "macos-blade"))]
         lock.renderer.set_presents_with_transaction(false);
-        lock.resume_display_link(paused);
     }
 }
 
