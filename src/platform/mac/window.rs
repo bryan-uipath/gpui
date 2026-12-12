@@ -2149,6 +2149,10 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
         lock.request_frame_callback = Some(callback);
         #[cfg(not(feature = "macos-blade"))]
         lock.renderer.set_presents_with_transaction(false);
+        // None (an activation found the window not visible for a moment): one now.
+        if lock.display_link.is_none() {
+            lock.start_display_link();
+        }
     }
 }
 
