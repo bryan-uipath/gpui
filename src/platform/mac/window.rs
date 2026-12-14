@@ -1,4 +1,4 @@
-// Modified from zed-industries/zed@69e21302 (crates/gpui): key events carry the native key code; `displayLayer:` leaves the display link running.
+// Modified from zed-industries/zed@69e21302 (crates/gpui): key events carry the native key code; `displayLayer:` leaves the display link running; frames present in the CA transaction only during a live resize.
 use super::{BoolExt, MacDisplay, NSRange, NSStringExt, ns_string, renderer};
 use crate::{
     AnyWindowHandle, Bounds, Capslock, DisplayLink, ExternalPaths, FileDropEvent,
@@ -2047,18 +2047,17 @@ extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) 
         let mut lock = window_state.lock();
 
         if lock.activated_least_once {
+            // Presented as the link's frames are, the link left running: toggling transactional
+            // presents beside the link's drops frames Metal took, and the window can freeze.
             if let Some(mut callback) = lock.request_frame_callback.take() {
-                #[cfg(not(feature = "macos-blade"))]
-                lock.renderer.set_presents_with_transaction(true);
-                lock.stop_display_link();
                 drop(lock);
                 callback(Default::default());
 
                 let mut lock = window_state.lock();
                 lock.request_frame_callback = Some(callback);
-                #[cfg(not(feature = "macos-blade"))]
-                lock.renderer.set_presents_with_transaction(false);
-                lock.start_display_link();
+                if lock.display_link.is_none() {
+                    lock.start_display_link();
+                }
             }
         } else {
             lock.activated_least_once = true;
@@ -2177,7 +2176,7 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
     let mut lock = window_state.lock();
     if let Some(mut callback) = lock.request_frame_callback.take() {
         #[cfg(not(feature = "macos-blade"))]
-        lock.renderer.set_presents_with_transaction(true);
+        sync_present_mode(&mut lock, this);
         // The display link runs on: its ticks are the main thread's too, never during this frame.
         // Stopped and started on each call (a page's paint, 60 a second), it could stay stopped.
         drop(lock);
@@ -2185,13 +2184,20 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
 
         let mut lock = window_state.lock();
         lock.request_frame_callback = Some(callback);
-        #[cfg(not(feature = "macos-blade"))]
-        lock.renderer.set_presents_with_transaction(false);
         // None (an activation found the window not visible for a moment): one now.
         if lock.display_link.is_none() {
             lock.start_display_link();
         }
     }
+}
+
+/// One present mode at a time: in the CA transaction for the whole of a live resize (the frame
+/// keeps up with the window's edge), else async, as the link's. Toggled per frame beside the link,
+/// Metal drops frames it took and the window can freeze until a resize.
+#[cfg(not(feature = "macos-blade"))]
+fn sync_present_mode(lock: &mut MacWindowState, view: &Object) {
+    let live: BOOL = unsafe { msg_send![view, inLiveResize] };
+    lock.renderer.set_presents_with_transaction(live == YES);
 }
 
 unsafe extern "C" fn step(view: *mut c_void) {
@@ -2200,6 +2206,8 @@ unsafe extern "C" fn step(view: *mut c_void) {
     let mut lock = window_state.lock();
     lock.stepped_at = Some(std::time::Instant::now());
     lock.steps += 1;
+    #[cfg(not(feature = "macos-blade"))]
+    sync_present_mode(&mut lock, unsafe { &*view });
 
     if let Some(mut callback) = lock.request_frame_callback.take() {
         drop(lock);
