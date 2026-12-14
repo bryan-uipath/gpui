@@ -2047,15 +2047,20 @@ extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) 
         let mut lock = window_state.lock();
 
         if lock.activated_least_once {
-            // Presented as the link's frames are, the link left running: toggling transactional
-            // presents beside the link's drops frames Metal took, and the window can freeze.
+            // Drawn in the present mode of the moment (`sync_present_mode`), the link left running.
             if let Some(mut callback) = lock.request_frame_callback.take() {
+                #[cfg(not(feature = "macos-blade"))]
+                {
+                    let view = lock.native_view;
+                    sync_present_mode(&mut lock, unsafe { view.as_ref() });
+                }
                 drop(lock);
                 callback(Default::default());
 
                 let mut lock = window_state.lock();
                 lock.request_frame_callback = Some(callback);
-                if lock.display_link.is_none() {
+                // None, or one that failed to start (a display change): another now.
+                if lock.display_link.is_none() || !lock.link_started {
                     lock.start_display_link();
                 }
             }
@@ -2184,8 +2189,9 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
 
         let mut lock = window_state.lock();
         lock.request_frame_callback = Some(callback);
-        // None (an activation found the window not visible for a moment): one now.
-        if lock.display_link.is_none() {
+        // None (an activation found the window not visible for a moment), or one that failed to
+        // start: another now.
+        if lock.display_link.is_none() || !lock.link_started {
             lock.start_display_link();
         }
     }
