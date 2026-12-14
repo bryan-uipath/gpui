@@ -61,19 +61,6 @@ pub use prompts::*;
 
 pub(crate) const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1536.), px(864.));
 
-/// What a window did last, for telling one that stopped drawing from one whose input stopped.
-#[derive(Copy, Clone, Debug, Default)]
-pub struct FrameFacts {
-    /// When GPUI last dispatched a key down to this window.
-    pub key_down: Option<Instant>,
-    /// When GPUI last dispatched a mouse press to this window.
-    pub mouse_down: Option<Instant>,
-    /// When a drawable was last handed to the GPU to present. None: never, or not known here.
-    pub presented: Option<Instant>,
-    /// A display link started and runs. None: not known here.
-    pub link: Option<bool>,
-}
-
 /// Represents the two different phases when dispatching events.
 #[derive(Default, Copy, Clone, Debug, Eq, PartialEq)]
 pub enum DispatchPhase {
@@ -877,8 +864,6 @@ pub struct Window {
     hovered: Rc<Cell<bool>>,
     pub(crate) needs_present: Rc<Cell<bool>>,
     pub(crate) last_input_timestamp: Rc<Cell<Instant>>,
-    key_down_at: Cell<Option<Instant>>,
-    mouse_down_at: Cell<Option<Instant>>,
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SubscriberSet<(), AnyObserver>,
     pub(crate) focus: Option<FocusId>,
@@ -1262,8 +1247,6 @@ impl Window {
             hovered,
             needs_present,
             last_input_timestamp,
-            key_down_at: Cell::new(None),
-            mouse_down_at: Cell::new(None),
             refreshing: false,
             activation_observers: SubscriberSet::new(),
             focus: None,
@@ -1389,15 +1372,10 @@ impl Window {
             || !self.next_frame_callbacks.borrow().is_empty()
     }
 
-    /// For telling a window that stopped drawing from one whose input stopped coming.
-    pub fn frame_facts(&self) -> FrameFacts {
-        let platform = self.platform_window.frame_facts();
-        FrameFacts {
-            key_down: self.key_down_at.get(),
-            mouse_down: self.mouse_down_at.get(),
-            presented: platform.and_then(|(at, _)| at),
-            link: platform.map(|(_, link)| link),
-        }
+    /// What the window did last, for telling one that stopped drawing from one whose keys stopped
+    /// reaching it. None: the platform does not say.
+    pub fn frame_facts(&self) -> Option<crate::PlatformFrameFacts> {
+        self.platform_window.frame_facts()
     }
 
     /// Mark the window as dirty, scheduling it to be redrawn on the next frame.
@@ -3618,11 +3596,6 @@ impl Window {
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
         self.last_input_timestamp.set(Instant::now());
-        match &event {
-            PlatformInput::KeyDown(_) => self.key_down_at.set(Some(Instant::now())),
-            PlatformInput::MouseDown(_) => self.mouse_down_at.set(Some(Instant::now())),
-            _ => {}
-        }
         // Handlers may set this to false by calling `stop_propagation`.
         cx.propagate_event = true;
         // Handlers may set this to true by calling `prevent_default`.

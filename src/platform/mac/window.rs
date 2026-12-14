@@ -395,6 +395,9 @@ struct MacWindowState {
     display_link: Option<DisplayLink>,
     /// The display link started: made and its start succeeded (`frame_facts`).
     link_started: bool,
+    /// When the display link last stepped, and a key down last reached this view (`frame_facts`).
+    stepped_at: Option<std::time::Instant>,
+    key_down_at: Option<std::time::Instant>,
     renderer: renderer::Renderer,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> crate::DispatchEventResult>>,
@@ -694,6 +697,8 @@ impl MacWindow {
                 blurred_view: None,
                 display_link: None,
                 link_started: false,
+                stepped_at: None,
+                key_down_at: None,
                 renderer: renderer::new_renderer(
                     renderer_context,
                     native_window as *mut _,
@@ -1488,9 +1493,14 @@ impl PlatformWindow for MacWindow {
     }
 
     #[cfg(not(feature = "macos-blade"))]
-    fn frame_facts(&self) -> Option<(Option<std::time::Instant>, bool)> {
+    fn frame_facts(&self) -> Option<crate::PlatformFrameFacts> {
         let this = self.0.lock();
-        Some((this.renderer.presented_at(), this.link_started))
+        Some(crate::PlatformFrameFacts {
+            key_down: this.key_down_at,
+            presented: this.renderer.presented_at(),
+            link: this.link_started,
+            stepped: this.stepped_at,
+        })
     }
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {
@@ -1678,6 +1688,10 @@ extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: 
     let Some(event) = event else {
         return NO;
     };
+    // A key down that reached this view, also one an input method then takes (`frame_facts`).
+    if matches!(event, PlatformInput::KeyDown(_)) {
+        lock.key_down_at = Some(std::time::Instant::now());
+    }
 
     let run_callback = |event: PlatformInput| -> BOOL {
         let mut callback = window_state.as_ref().lock().event_callback.take();
@@ -2170,6 +2184,7 @@ unsafe extern "C" fn step(view: *mut c_void) {
     let view = view as id;
     let window_state = unsafe { get_window_state(&*view) };
     let mut lock = window_state.lock();
+    lock.stepped_at = Some(std::time::Instant::now());
 
     if let Some(mut callback) = lock.request_frame_callback.take() {
         drop(lock);

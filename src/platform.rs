@@ -457,6 +457,21 @@ pub(crate) struct RequestFrameOptions {
     pub(crate) force_render: bool,
 }
 
+/// What a platform window did last: when a key down reached its view (from the system, also one
+/// an input method takes), a drawable was handed to the GPU and its display link stepped, and
+/// whether that link started.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct PlatformFrameFacts {
+    /// When a key down from the system last reached the window's view.
+    pub key_down: Option<std::time::Instant>,
+    /// When a drawable was last handed to the GPU to present.
+    pub presented: Option<std::time::Instant>,
+    /// The display link was made and its start succeeded.
+    pub link: bool,
+    /// When the display link last stepped.
+    pub stepped: Option<std::time::Instant>,
+}
+
 pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn bounds(&self) -> Bounds<Pixels>;
     fn is_maximized(&self) -> bool;
@@ -547,9 +562,8 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn set_client_inset(&self, _inset: Pixels) {}
     fn gpu_specs(&self) -> Option<GpuSpecs>;
-    /// When a drawable was last handed to the GPU to present, and whether a display link started
-    /// and runs. None: not known here.
-    fn frame_facts(&self) -> Option<(Option<std::time::Instant>, bool)> {
+    /// What the window did last (`Window::frame_facts`). None: not known here.
+    fn frame_facts(&self) -> Option<PlatformFrameFacts> {
         None
     }
 
