@@ -1483,6 +1483,12 @@ impl PlatformWindow for MacWindow {
         None
     }
 
+    #[cfg(not(feature = "macos-blade"))]
+    fn frame_facts(&self) -> Option<(u64, bool)> {
+        let this = self.0.lock();
+        Some((this.renderer.presented(), this.display_link.is_some()))
+    }
+
     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {
         let executor = self.0.lock().executor.clone();
         executor

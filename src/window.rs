@@ -1372,6 +1372,13 @@ impl Window {
             || !self.next_frame_callbacks.borrow().is_empty()
     }
 
+    /// Since GPUI last dispatched input to this window, drawables presented so far and whether a
+    /// display link drives frames (the last two: None where the platform does not say).
+    /// For telling a window that stopped drawing from one whose input stopped coming.
+    pub fn frame_facts(&self) -> (Duration, Option<(u64, bool)>) {
+        (self.last_input_timestamp.get().elapsed(), self.platform_window.frame_facts())
+    }
+
     /// Mark the window as dirty, scheduling it to be redrawn on the next frame.
     pub fn refresh(&mut self) {
         if self.invalidator.not_drawing() {

@@ -101,6 +101,8 @@ pub(crate) struct MetalRenderer {
     device: metal::Device,
     layer: metal::MetalLayer,
     presents_with_transaction: bool,
+    /// Drawables presented so far: a frame drawn that reached the layer.
+    presented: u64,
     command_queue: CommandQueue,
     paths_rasterization_pipeline_state: metal::RenderPipelineState,
     path_sprites_pipeline_state: metal::RenderPipelineState,
@@ -259,6 +261,7 @@ impl MetalRenderer {
             device,
             layer,
             presents_with_transaction: false,
+            presented: 0,
             command_queue,
             paths_rasterization_pipeline_state,
             path_sprites_pipeline_state,
@@ -288,6 +291,11 @@ impl MetalRenderer {
 
     pub fn sprite_atlas(&self) -> &Arc<MetalAtlas> {
         &self.sprite_atlas
+    }
+
+    /// Drawables presented so far.
+    pub fn presented(&self) -> u64 {
+        self.presented
     }
 
     pub fn set_presents_with_transaction(&mut self, presents_with_transaction: bool) {
@@ -394,6 +402,7 @@ impl MetalRenderer {
                         command_buffer.present_drawable(drawable);
                         command_buffer.commit();
                     }
+                    self.presented += 1;
                     return;
                 }
                 Err(err) => {
