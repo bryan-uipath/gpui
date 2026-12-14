@@ -101,8 +101,8 @@ pub(crate) struct MetalRenderer {
     device: metal::Device,
     layer: metal::MetalLayer,
     presents_with_transaction: bool,
-    /// Drawables presented so far: a frame drawn that reached the layer.
-    presented: u64,
+    /// When a drawable was last handed to Metal to present. None: never.
+    presented_at: Option<std::time::Instant>,
     command_queue: CommandQueue,
     paths_rasterization_pipeline_state: metal::RenderPipelineState,
     path_sprites_pipeline_state: metal::RenderPipelineState,
@@ -261,7 +261,7 @@ impl MetalRenderer {
             device,
             layer,
             presents_with_transaction: false,
-            presented: 0,
+            presented_at: None,
             command_queue,
             paths_rasterization_pipeline_state,
             path_sprites_pipeline_state,
@@ -293,9 +293,9 @@ impl MetalRenderer {
         &self.sprite_atlas
     }
 
-    /// Drawables presented so far.
-    pub fn presented(&self) -> u64 {
-        self.presented
+    /// When a drawable was last handed to Metal to present. None: never.
+    pub fn presented_at(&self) -> Option<std::time::Instant> {
+        self.presented_at
     }
 
     pub fn set_presents_with_transaction(&mut self, presents_with_transaction: bool) {
@@ -402,7 +402,7 @@ impl MetalRenderer {
                         command_buffer.present_drawable(drawable);
                         command_buffer.commit();
                     }
-                    self.presented += 1;
+                    self.presented_at = Some(std::time::Instant::now());
                     return;
                 }
                 Err(err) => {

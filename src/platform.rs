@@ -547,8 +547,9 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn set_client_inset(&self, _inset: Pixels) {}
     fn gpu_specs(&self) -> Option<GpuSpecs>;
-    /// Drawables presented so far, and whether a display link drives frames. None: not known here.
-    fn frame_facts(&self) -> Option<(u64, bool)> {
+    /// When a drawable was last handed to the GPU to present, and whether a display link started
+    /// and runs. None: not known here.
+    fn frame_facts(&self) -> Option<(Option<std::time::Instant>, bool)> {
         None
     }
 

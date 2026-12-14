@@ -393,6 +393,8 @@ struct MacWindowState {
     native_view: NonNull<Object>,
     blurred_view: Option<id>,
     display_link: Option<DisplayLink>,
+    /// The display link started: made and its start succeeded (`frame_facts`).
+    link_started: bool,
     renderer: renderer::Renderer,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> crate::DispatchEventResult>>,
@@ -489,13 +491,14 @@ impl MacWindowState {
         if let Some(mut display_link) =
             DisplayLink::new(display_id, self.native_view.as_ptr() as *mut c_void, step).log_err()
         {
-            display_link.start().log_err();
+            self.link_started = display_link.start().log_err().is_some();
             self.display_link = Some(display_link);
         }
     }
 
     fn stop_display_link(&mut self) {
         self.display_link = None;
+        self.link_started = false;
     }
 
     fn is_maximized(&self) -> bool {
@@ -690,6 +693,7 @@ impl MacWindow {
                 native_view: NonNull::new_unchecked(native_view),
                 blurred_view: None,
                 display_link: None,
+                link_started: false,
                 renderer: renderer::new_renderer(
                     renderer_context,
                     native_window as *mut _,
@@ -1484,9 +1488,9 @@ impl PlatformWindow for MacWindow {
     }
 
     #[cfg(not(feature = "macos-blade"))]
-    fn frame_facts(&self) -> Option<(u64, bool)> {
+    fn frame_facts(&self) -> Option<(Option<std::time::Instant>, bool)> {
         let this = self.0.lock();
-        Some((this.renderer.presented(), this.display_link.is_some()))
+        Some((this.renderer.presented_at(), this.link_started))
     }
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {
