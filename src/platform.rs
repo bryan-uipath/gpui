@@ -470,6 +470,20 @@ pub struct PlatformFrameFacts {
     pub link: bool,
     /// When the display link last stepped.
     pub stepped: Option<std::time::Instant>,
+    /// Display-link steps so far.
+    pub steps: u64,
+    /// Drawables handed to the GPU to present.
+    pub handed: u64,
+    /// Of those, shown on the screen, as the GPU said.
+    pub shown: u64,
+    /// Of those, dropped: never shown.
+    pub dropped: u64,
+    /// Asks for a drawable that got none.
+    pub no_drawable: u64,
+    /// When a drawable was last shown on the screen.
+    pub shown_at: Option<std::time::Instant>,
+    /// Time spent waiting for a drawable, in µs, all told.
+    pub drawable_wait_us: u64,
 }
 
 pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {

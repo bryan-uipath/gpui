@@ -398,6 +398,7 @@ struct MacWindowState {
     /// When the display link last stepped, and a key down last reached this view (`frame_facts`).
     stepped_at: Option<std::time::Instant>,
     key_down_at: Option<std::time::Instant>,
+    steps: u64,
     renderer: renderer::Renderer,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> crate::DispatchEventResult>>,
@@ -699,6 +700,7 @@ impl MacWindow {
                 link_started: false,
                 stepped_at: None,
                 key_down_at: None,
+                steps: 0,
                 renderer: renderer::new_renderer(
                     renderer_context,
                     native_window as *mut _,
@@ -1494,12 +1496,24 @@ impl PlatformWindow for MacWindow {
 
     #[cfg(not(feature = "macos-blade"))]
     fn frame_facts(&self) -> Option<crate::PlatformFrameFacts> {
+        use std::sync::atomic::Ordering::Relaxed;
         let this = self.0.lock();
+        let counts = this.renderer.counts();
+        let shown_at = counts.shown_at_ms.load(Relaxed);
         Some(crate::PlatformFrameFacts {
             key_down: this.key_down_at,
             presented: this.renderer.presented_at(),
             link: this.link_started,
             stepped: this.stepped_at,
+            steps: this.steps,
+            handed: counts.handed.load(Relaxed),
+            shown: counts.shown.load(Relaxed),
+            dropped: counts.dropped.load(Relaxed),
+            no_drawable: counts.no_drawable.load(Relaxed),
+            shown_at: (shown_at > 0).then(|| {
+                super::metal_renderer::frame_clock() + std::time::Duration::from_millis(shown_at)
+            }),
+            drawable_wait_us: counts.drawable_wait_us.load(Relaxed),
         })
     }
 
@@ -2185,6 +2199,7 @@ unsafe extern "C" fn step(view: *mut c_void) {
     let window_state = unsafe { get_window_state(&*view) };
     let mut lock = window_state.lock();
     lock.stepped_at = Some(std::time::Instant::now());
+    lock.steps += 1;
 
     if let Some(mut callback) = lock.request_frame_callback.take() {
         drop(lock);

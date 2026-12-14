@@ -26,7 +26,15 @@ use metal::{
 use objc::{self, msg_send, sel, sel_impl};
 use parking_lot::Mutex;
 
-use std::{cell::Cell, ffi::c_void, mem, ptr, sync::Arc};
+use std::{
+    cell::Cell,
+    ffi::c_void,
+    mem, ptr,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 // Exported to metal
 pub(crate) type PointF = crate::Point<f32>;
@@ -97,12 +105,36 @@ impl InstanceBufferPool {
     }
 }
 
+/// What became of the frames drawn, counted across threads: Metal's presented handler runs on its
+/// own. Tells a window whose frames reach the screen from one whose frames do not.
+#[derive(Default)]
+pub(crate) struct FrameCounts {
+    /// Drawables handed to Metal to present.
+    pub(crate) handed: AtomicU64,
+    /// Of those, shown (Metal gave a presented time) and dropped (none: never on the screen).
+    pub(crate) shown: AtomicU64,
+    pub(crate) dropped: AtomicU64,
+    /// `nextDrawable` gave none.
+    pub(crate) no_drawable: AtomicU64,
+    /// Time spent in `nextDrawable`, in µs, all told.
+    pub(crate) drawable_wait_us: AtomicU64,
+    /// When a drawable was last shown, in ms after `frame_clock()`; 0: never.
+    pub(crate) shown_at_ms: AtomicU64,
+}
+
+/// The instant `FrameCounts::shown_at_ms` counts from.
+pub(crate) fn frame_clock() -> std::time::Instant {
+    static CLOCK: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *CLOCK.get_or_init(std::time::Instant::now)
+}
+
 pub(crate) struct MetalRenderer {
     device: metal::Device,
     layer: metal::MetalLayer,
     presents_with_transaction: bool,
     /// When a drawable was last handed to Metal to present. None: never.
     presented_at: Option<std::time::Instant>,
+    counts: Arc<FrameCounts>,
     command_queue: CommandQueue,
     paths_rasterization_pipeline_state: metal::RenderPipelineState,
     path_sprites_pipeline_state: metal::RenderPipelineState,
@@ -262,6 +294,7 @@ impl MetalRenderer {
             layer,
             presents_with_transaction: false,
             presented_at: None,
+            counts: Arc::default(),
             command_queue,
             paths_rasterization_pipeline_state,
             path_sprites_pipeline_state,
@@ -296,6 +329,11 @@ impl MetalRenderer {
     /// When a drawable was last handed to Metal to present. None: never.
     pub fn presented_at(&self) -> Option<std::time::Instant> {
         self.presented_at
+    }
+
+    /// What became of the frames drawn.
+    pub(crate) fn counts(&self) -> &FrameCounts {
+        &self.counts
     }
 
     pub fn set_presents_with_transaction(&mut self, presents_with_transaction: bool) {
@@ -366,9 +404,16 @@ impl MetalRenderer {
             (viewport_size.width.ceil() as i32).into(),
             (viewport_size.height.ceil() as i32).into(),
         );
-        let drawable = if let Some(drawable) = layer.next_drawable() {
+        let asked = std::time::Instant::now();
+        let next = layer.next_drawable();
+        let waited = asked.elapsed().as_micros() as u64;
+        self.counts
+            .drawable_wait_us
+            .fetch_add(waited, Ordering::Relaxed);
+        let drawable = if let Some(drawable) = next {
             drawable
         } else {
+            self.counts.no_drawable.fetch_add(1, Ordering::Relaxed);
             log::error!(
                 "failed to retrieve next drawable, drawable size: {:?}",
                 viewport_size
@@ -393,6 +438,18 @@ impl MetalRenderer {
                     });
                     let block = block.copy();
                     command_buffer.add_completed_handler(&block);
+                    // Shown or dropped: a presented time of 0 is a frame never on the screen.
+                    let counts = self.counts.clone();
+                    let shown = ConcreteBlock::new(move |drawable: &metal::DrawableRef| {
+                        if drawable.presented_time() > 0.0 {
+                            counts.shown.fetch_add(1, Ordering::Relaxed);
+                            let at = frame_clock().elapsed().as_millis().max(1) as u64;
+                            counts.shown_at_ms.store(at, Ordering::Relaxed);
+                        } else {
+                            counts.dropped.fetch_add(1, Ordering::Relaxed);
+                        }
+                    });
+                    drawable.add_presented_handler(&shown.copy());
 
                     if self.presents_with_transaction {
                         command_buffer.commit();
@@ -403,6 +460,7 @@ impl MetalRenderer {
                         command_buffer.commit();
                     }
                     self.presented_at = Some(std::time::Instant::now());
+                    self.counts.handed.fetch_add(1, Ordering::Relaxed);
                     return;
                 }
                 Err(err) => {
