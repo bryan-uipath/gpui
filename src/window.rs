@@ -1044,7 +1044,7 @@ impl Window {
                 // last input to prevent the display from underclocking the refresh rate.
                 let needs_present = request_frame_options.require_presentation
                     || needs_present.get()
-                    || keep_presenting(active.get(), last_input_timestamp.get(), early_draw_enabled());
+                    || keep_presenting(active.get(), last_input_timestamp.get(), skip_clean_frames());
 
                 if invalidator.is_dirty() || request_frame_options.force_render {
                     measure("frame duration", || {
@@ -1920,7 +1920,7 @@ impl Window {
 
     fn complete_frame(&self) {
         if prefetch_enabled() {
-            let keep_alive = keep_presenting(self.active.get(), self.last_input_timestamp.get(), early_draw_enabled());
+            let keep_alive = keep_presenting(self.active.get(), self.last_input_timestamp.get(), skip_clean_frames());
             self.platform_window.prepare_next_frame(self.wants_frame() || keep_alive);
         }
         self.platform_window.completed_frame();
@@ -5140,8 +5140,17 @@ pub fn outline(
 }
 
 // Re-presenting a clean scene on every tick would consume every early input slot.
-fn keep_presenting(active: bool, input: Instant, early: bool) -> bool {
-    active && !early && input.elapsed() < Duration::from_secs(1)
+fn skip_clean_frames() -> bool {
+    static SKIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SKIP.get_or_init(|| {
+        early_draw_enabled()
+            || (cfg!(all(target_os = "macos", not(feature = "macos-blade")))
+                && std::env::var_os("GPUI_MAC_SKIP_CLEAN").is_some())
+    })
+}
+
+fn keep_presenting(active: bool, input: Instant, skip_clean: bool) -> bool {
+    active && !skip_clean && input.elapsed() < Duration::from_secs(1)
 }
 
 pub(crate) fn prefetch_enabled() -> bool {
@@ -5157,9 +5166,11 @@ pub fn early_draw_enabled() -> bool {
 }
 
 #[test]
-fn active_typing_reserves_an_unused_interval_only_in_early_mode() {
+fn clean_frame_suppression_preserves_idle_and_inactive_behavior() {
     let now = Instant::now();
     assert!(keep_presenting(true, now, false));
     assert!(!keep_presenting(true, now, true));
     assert!(!keep_presenting(false, now, false));
+    assert!(!keep_presenting(false, now, true));
+    assert!(!keep_presenting(true, now - Duration::from_secs(2), false));
 }
