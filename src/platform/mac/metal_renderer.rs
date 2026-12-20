@@ -476,7 +476,7 @@ impl MetalRenderer {
             }
             drawable
         } else {
-            self.deferred = self.request.is_some();
+            self.deferred = true;
             self.counts.no_drawable.fetch_add(1, Ordering::Relaxed);
             log::error!(
                 "failed to retrieve next drawable, drawable size: {:?}",

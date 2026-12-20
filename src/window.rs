@@ -2024,7 +2024,11 @@ impl Window {
     #[profiling::function]
     fn present(&self) {
         self.platform_window.draw(&self.rendered_frame.scene);
-        self.needs_present.set(prefetch_enabled() && self.platform_window.presentation_deferred());
+        // Preserve the old keepalive retry window if synchronous acquisition failed.
+        let retry = prefetch_enabled()
+            || (skip_clean_frames()
+                && keep_presenting(self.active.get(), self.last_input_timestamp.get(), false));
+        self.needs_present.set(retry && self.platform_window.presentation_deferred());
         profiling::finish_frame!();
     }
 
@@ -5142,11 +5146,7 @@ pub fn outline(
 // Re-presenting a clean scene on every tick would consume every early input slot.
 fn skip_clean_frames() -> bool {
     static SKIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *SKIP.get_or_init(|| {
-        early_draw_enabled()
-            || (cfg!(all(target_os = "macos", not(feature = "macos-blade")))
-                && std::env::var_os("GPUI_MAC_SKIP_CLEAN").is_some())
-    })
+    *SKIP.get_or_init(|| early_draw_enabled() || metal_flag("GPUI_MAC_SKIP_CLEAN"))
 }
 
 fn keep_presenting(active: bool, input: Instant, skip_clean: bool) -> bool {
@@ -5155,8 +5155,12 @@ fn keep_presenting(active: bool, input: Instant, skip_clean: bool) -> bool {
 
 pub(crate) fn prefetch_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| cfg!(all(target_os = "macos", not(feature = "macos-blade")))
-        && std::env::var_os("GPUI_MAC_PREFETCH").is_some())
+    *ENABLED.get_or_init(|| metal_flag("GPUI_MAC_PREFETCH"))
+}
+
+fn metal_flag(name: &str) -> bool {
+    cfg!(all(target_os = "macos", not(feature = "macos-blade")))
+        && std::env::var_os(name).is_some()
 }
 
 /// Whether this process opted into guarded early input draws.
