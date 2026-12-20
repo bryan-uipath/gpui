@@ -1,4 +1,5 @@
 // Modified from zed-industries/zed@69e21302 (crates/gpui): BGRA surfaces; alpha blends "over", not added up.
+use super::drawable_request::{Draw, Request};
 use super::metal_atlas::MetalAtlas;
 use crate::{
     AtlasTextureId, Background, Bounds, ContentMask, DevicePixels, MonochromeSprite, PaintSurface,
@@ -131,6 +132,8 @@ pub(crate) fn frame_clock() -> std::time::Instant {
 pub(crate) struct MetalRenderer {
     device: metal::Device,
     layer: metal::MetalLayer,
+    request: Option<Request>,
+    pub(super) deferred: bool,
     presents_with_transaction: bool,
     /// When a drawable was last handed to Metal to present. None: never.
     presented_at: Option<std::time::Instant>,
@@ -180,7 +183,7 @@ impl MetalRenderer {
         layer.set_opaque(false);
         layer.set_maximum_drawable_count(3);
         unsafe {
-            let _: () = msg_send![&*layer, setAllowsNextDrawableTimeout: NO];
+            let _: () = msg_send![&*layer, setAllowsNextDrawableTimeout: YES];
             let _: () = msg_send![&*layer, setNeedsDisplayOnBoundsChange: YES];
             let _: () = msg_send![
                 &*layer,
@@ -291,6 +294,12 @@ impl MetalRenderer {
 
         Self {
             device,
+            request: if std::env::var_os("GPUI_MAC_PREFETCH").is_some() {
+                Request::new(layer.clone()).map_err(|e| log::error!("drawable worker: {e}")).ok()
+            } else {
+                None
+            },
+            deferred: false,
             layer,
             presents_with_transaction: false,
             presented_at: None,
@@ -400,6 +409,16 @@ impl MetalRenderer {
         // nothing to do
     }
 
+    pub(super) fn prepare_next(&mut self, wanted: bool) {
+        if let Some(request) = &mut self.request {
+            if wanted && (self.deferred || !self.presents_with_transaction) {
+                request.prefetch();
+            } else {
+                request.discard();
+            }
+        }
+    }
+
     pub fn draw(&mut self, scene: &Scene) {
         let layer = self.layer.clone();
         let viewport_size = layer.drawable_size();
@@ -408,12 +427,28 @@ impl MetalRenderer {
             (viewport_size.height.ceil() as i32).into(),
         );
         let asked = std::time::Instant::now();
-        let next = layer.next_drawable();
+        let next = self.request.as_mut().map(Request::take);
+        let drawable = match &next {
+            Some(Draw::Ready(drawable)) => Some(&**drawable),
+            Some(_) => None,
+            None => layer.next_drawable(),
+        };
         let waited = asked.elapsed().as_micros() as u64;
         self.counts
             .drawable_wait_us
             .fetch_add(waited, Ordering::Relaxed);
-        let drawable = if let Some(drawable) = next {
+        self.deferred = matches!(next, Some(Draw::Pending));
+        if self.deferred {
+            return;
+        }
+        let drawable = if let Some(drawable) = drawable {
+            // A resize can overtake the worker. Never present the old dimensions.
+            if next.is_some() && (drawable.texture().width() != viewport_size.width.0 as u64
+                || drawable.texture().height() != viewport_size.height.0 as u64)
+            {
+                self.deferred = true;
+                return;
+            }
             drawable
         } else {
             self.counts.no_drawable.fetch_add(1, Ordering::Relaxed);

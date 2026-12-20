@@ -501,6 +501,8 @@ impl MacWindowState {
     }
 
     fn stop_display_link(&mut self) {
+        #[cfg(not(feature = "macos-blade"))]
+        self.renderer.prepare_next(false);
         self.display_link = None;
         self.link_started = false;
     }
@@ -1484,6 +1486,18 @@ impl PlatformWindow for MacWindow {
     fn draw(&self, scene: &crate::Scene) {
         let mut this = self.0.lock();
         this.renderer.draw(scene);
+    }
+
+    #[cfg(not(feature = "macos-blade"))]
+    fn presentation_deferred(&self) -> bool {
+        self.0.lock().renderer.deferred
+    }
+
+    #[cfg(not(feature = "macos-blade"))]
+    fn prepare_next_frame(&self, wanted: bool) {
+        let mut this = self.0.lock();
+        let running = this.link_started;
+        this.renderer.prepare_next(wanted && running);
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {

@@ -1920,6 +1920,7 @@ impl Window {
     }
 
     fn complete_frame(&self) {
+        self.platform_window.prepare_next_frame(self.wants_frame());
         self.platform_window.completed_frame();
     }
 
@@ -2021,7 +2022,7 @@ impl Window {
     #[profiling::function]
     fn present(&self) {
         self.platform_window.draw(&self.rendered_frame.scene);
-        self.needs_present.set(false);
+        self.needs_present.set(self.platform_window.presentation_deferred());
         profiling::finish_frame!();
     }
 
