@@ -400,6 +400,7 @@ struct MacWindowState {
     key_down_at: Option<std::time::Instant>,
     steps: u64,
     in_step: bool,
+    activating: bool,
     renderer: renderer::Renderer,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> crate::DispatchEventResult>>,
@@ -705,6 +706,7 @@ impl MacWindow {
                 key_down_at: None,
                 steps: 0,
                 in_step: false,
+                activating: false,
                 renderer: renderer::new_renderer(
                     renderer_context,
                     native_window as *mut _,
@@ -1491,8 +1493,8 @@ impl PlatformWindow for MacWindow {
         this.renderer.draw(scene);
         #[cfg(not(feature = "macos-blade"))]
         {
-            let running = this.link_started;
-            this.renderer.draw(scene, running);
+            let allow_async = this.link_started && !this.activating;
+            this.renderer.draw(scene, allow_async);
         }
     }
 
@@ -1512,6 +1514,7 @@ impl PlatformWindow for MacWindow {
     fn can_draw_early(&self) -> bool {
         let this = self.0.lock();
         this.link_started
+            && !this.activating
             && !this.in_step
             && this.stepped_at.is_some_and(|tick| this.renderer.can_draw_early(tick))
     }
@@ -2102,10 +2105,12 @@ extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) 
                     let view = lock.native_view;
                     sync_present_mode(&mut lock, unsafe { view.as_ref() });
                 }
+                lock.activating = true;
                 drop(lock);
                 callback(Default::default());
 
                 let mut lock = window_state.lock();
+                lock.activating = false;
                 lock.request_frame_callback = Some(callback);
                 // None, or one that failed to start (a display change): another now.
                 if lock.display_link.is_none() || !lock.link_started {

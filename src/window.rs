@@ -1044,8 +1044,7 @@ impl Window {
                 // last input to prevent the display from underclocking the refresh rate.
                 let needs_present = request_frame_options.require_presentation
                     || needs_present.get()
-                    || (active.get()
-                        && last_input_timestamp.get().elapsed() < Duration::from_secs(1));
+                    || keep_presenting(active.get(), last_input_timestamp.get(), early_draw_enabled());
 
                 if invalidator.is_dirty() || request_frame_options.force_render {
                     measure("frame duration", || {
@@ -1920,8 +1919,10 @@ impl Window {
     }
 
     fn complete_frame(&self) {
-        let keep_alive = self.active.get() && self.last_input_timestamp.get().elapsed() < Duration::from_secs(1);
-        self.platform_window.prepare_next_frame(self.wants_frame() || keep_alive);
+        if prefetch_enabled() {
+            let keep_alive = keep_presenting(self.active.get(), self.last_input_timestamp.get(), early_draw_enabled());
+            self.platform_window.prepare_next_frame(self.wants_frame() || keep_alive);
+        }
         self.platform_window.completed_frame();
     }
 
@@ -2023,7 +2024,7 @@ impl Window {
     #[profiling::function]
     fn present(&self) {
         self.platform_window.draw(&self.rendered_frame.scene);
-        self.needs_present.set(self.platform_window.presentation_deferred());
+        self.needs_present.set(prefetch_enabled() && self.platform_window.presentation_deferred());
         profiling::finish_frame!();
     }
 
@@ -5138,10 +5139,27 @@ pub fn outline(
     }
 }
 
+// Re-presenting a clean scene on every tick would consume every early input slot.
+fn keep_presenting(active: bool, input: Instant, early: bool) -> bool {
+    active && !early && input.elapsed() < Duration::from_secs(1)
+}
+
+pub(crate) fn prefetch_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| cfg!(all(target_os = "macos", not(feature = "macos-blade")))
+        && std::env::var_os("GPUI_MAC_PREFETCH").is_some())
+}
+
 /// Whether this process opted into guarded early input draws.
 pub fn early_draw_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| cfg!(target_os = "macos")
-        && std::env::var_os("GPUI_MAC_PREFETCH").is_some()
-        && std::env::var_os("GPUI_MAC_EARLY_DRAW").is_some())
+    *ENABLED.get_or_init(|| prefetch_enabled() && std::env::var_os("GPUI_MAC_EARLY_DRAW").is_some())
+}
+
+#[test]
+fn active_typing_reserves_an_unused_interval_only_in_early_mode() {
+    let now = Instant::now();
+    assert!(keep_presenting(true, now, false));
+    assert!(!keep_presenting(true, now, true));
+    assert!(!keep_presenting(false, now, false));
 }

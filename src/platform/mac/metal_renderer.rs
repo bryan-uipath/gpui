@@ -182,7 +182,7 @@ impl MetalRenderer {
         layer.set_pixel_format(MTLPixelFormat::BGRA8Unorm);
         layer.set_opaque(false);
         layer.set_maximum_drawable_count(3);
-        let prefetch = std::env::var_os("GPUI_MAC_PREFETCH").is_some();
+        let prefetch = crate::window::prefetch_enabled();
         let timeout = if prefetch { YES } else { NO };
         unsafe {
             let _: () = msg_send![&*layer, setAllowsNextDrawableTimeout: timeout];
@@ -432,7 +432,7 @@ impl MetalRenderer {
         }
     }
 
-    pub(super) fn draw(&mut self, scene: &Scene, link_started: bool) {
+    pub(super) fn draw(&mut self, scene: &Scene, allow_async: bool) {
         let layer = self.layer.clone();
         let viewport_size = layer.drawable_size();
         let viewport_size: Size<DevicePixels> = size(
@@ -441,7 +441,7 @@ impl MetalRenderer {
         );
         let asked = std::time::Instant::now();
         // AppKit must finish the initial draw even if the link never starts.
-        let next = if link_started && !self.presents_with_transaction {
+        let next = if allow_async && !self.presents_with_transaction {
             self.request.as_mut().map(Request::take)
         } else {
             self.prepare_next(false);
@@ -476,6 +476,7 @@ impl MetalRenderer {
             }
             drawable
         } else {
+            self.deferred = self.request.is_some();
             self.counts.no_drawable.fetch_add(1, Ordering::Relaxed);
             log::error!(
                 "failed to retrieve next drawable, drawable size: {:?}",
