@@ -452,6 +452,8 @@ impl Tiling {
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
 pub(crate) struct RequestFrameOptions {
+    #[cfg(target_os = "macos")]
+    pub(crate) after_input: bool,
     pub(crate) require_presentation: bool,
     /// Force refresh of all rendering states when true
     pub(crate) force_render: bool,
@@ -527,6 +529,7 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn on_close(&self, callback: Box<dyn FnOnce()>);
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
     fn draw(&self, scene: &Scene);
+    fn can_draw_early(&self) -> bool { false }
     fn presentation_deferred(&self) -> bool { false }
     fn prepare_next_frame(&self, _wanted: bool) {}
     fn completed_frame(&self) {}

@@ -1500,6 +1500,14 @@ impl PlatformWindow for MacWindow {
         this.renderer.prepare_next(wanted && running);
     }
 
+    #[cfg(not(feature = "macos-blade"))]
+    fn can_draw_early(&self) -> bool {
+        let this = self.0.lock();
+        this.link_started && this.stepped_at.is_some_and(|tick| {
+            this.renderer.can_draw_early(tick)
+        })
+    }
+
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         self.0.lock().renderer.sprite_atlas().clone()
     }
@@ -1670,11 +1678,29 @@ extern "C" fn dealloc_view(this: &Object, _: Sel) {
 }
 
 extern "C" fn handle_key_equivalent(this: &Object, _: Sel, native_event: id) -> BOOL {
-    handle_key_event(this, native_event, true)
+    let handled = handle_key_event(this, native_event, true);
+    if handled == YES {
+        draw_after_input(this);
+    }
+    handled
 }
 
 extern "C" fn handle_key_down(this: &Object, _: Sel, native_event: id) {
     handle_key_event(this, native_event, false);
+    draw_after_input(this);
+}
+
+// Wait until AppKit's text input handler has also finished.
+fn draw_after_input(this: &Object) {
+    if !crate::window::early_draw_enabled() {
+        return;
+    }
+    let state = unsafe { get_window_state(this) };
+    let callback = state.lock().request_frame_callback.take();
+    if let Some(mut callback) = callback {
+        callback(RequestFrameOptions { after_input: true, ..Default::default() });
+        state.lock().request_frame_callback = Some(callback);
+    }
 }
 
 extern "C" fn handle_key_up(this: &Object, _: Sel, native_event: id) {

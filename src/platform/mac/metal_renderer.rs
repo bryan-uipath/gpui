@@ -182,8 +182,10 @@ impl MetalRenderer {
         layer.set_pixel_format(MTLPixelFormat::BGRA8Unorm);
         layer.set_opaque(false);
         layer.set_maximum_drawable_count(3);
+        let prefetch = std::env::var_os("GPUI_MAC_PREFETCH").is_some();
+        let timeout = if prefetch { YES } else { NO };
         unsafe {
-            let _: () = msg_send![&*layer, setAllowsNextDrawableTimeout: YES];
+            let _: () = msg_send![&*layer, setAllowsNextDrawableTimeout: timeout];
             let _: () = msg_send![&*layer, setNeedsDisplayOnBoundsChange: YES];
             let _: () = msg_send![
                 &*layer,
@@ -294,7 +296,7 @@ impl MetalRenderer {
 
         Self {
             device,
-            request: if std::env::var_os("GPUI_MAC_PREFETCH").is_some() {
+            request: if prefetch {
                 Request::new(layer.clone()).map_err(|e| log::error!("drawable worker: {e}")).ok()
             } else {
                 None
@@ -407,6 +409,11 @@ impl MetalRenderer {
 
     pub fn destroy(&self) {
         // nothing to do
+    }
+
+    pub(super) fn can_draw_early(&self, tick: std::time::Instant) -> bool {
+        !self.presents_with_transaction && !self.deferred
+            && self.presented_at.is_none_or(|present| present < tick)
     }
 
     pub(super) fn prepare_next(&mut self, wanted: bool) {

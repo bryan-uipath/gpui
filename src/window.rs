@@ -1024,6 +1024,11 @@ impl Window {
             let next_frame_callbacks = next_frame_callbacks.clone();
             let last_input_timestamp = last_input_timestamp.clone();
             move |request_frame_options| {
+                #[cfg(target_os = "macos")]
+                if request_frame_options.after_input {
+                    let _ = handle.update(&mut cx, |_, window, cx| window.draw_after_input(cx));
+                    return;
+                }
                 let next_frame_callbacks = next_frame_callbacks.take();
                 if !next_frame_callbacks.is_empty() {
                     handle
@@ -3551,9 +3556,24 @@ impl Window {
         }
     }
 
+    /// Present dirty input in an unused display interval. Animation callbacks stay on the link.
+    pub fn draw_after_input(&mut self, cx: &mut App) {
+        if early_draw_enabled() && self.invalidator.not_drawing()
+            && self.invalidator.is_dirty() && self.platform_window.can_draw_early()
+        {
+            let arena = self.draw(cx);
+            self.present();
+            arena.clear();
+            self.complete_frame();
+        }
+    }
+
     /// Dispatch a given keystroke as though the user had typed it.
     /// You can create a keystroke with Keystroke::parse("").
     pub fn dispatch_keystroke(&mut self, keystroke: Keystroke, cx: &mut App) -> bool {
+        if early_draw_enabled() {
+            self.defer(cx, |window, cx| window.draw_after_input(cx));
+        }
         let keystroke = keystroke.with_simulated_ime();
         let result = self.dispatch_event(
             PlatformInput::KeyDown(KeyDownEvent {
@@ -5118,4 +5138,9 @@ pub fn outline(
         border_color: border_color.into(),
         border_style,
     }
+}
+
+pub(crate) fn early_draw_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| cfg!(target_os = "macos") && std::env::var_os("GPUI_MAC_EARLY_DRAW").is_some())
 }
