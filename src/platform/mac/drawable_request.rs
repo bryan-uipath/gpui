@@ -8,6 +8,7 @@ const COLD_BUDGET: Duration = Duration::from_millis(2);
 pub(super) enum Draw<T> {
     Ready(T),
     Pending,
+    Timeout,
     Failed,
 }
 
@@ -71,7 +72,8 @@ impl<T> Request<T> {
         self.discard();
         match result {
             Ok(Some(drawable)) => Draw::Ready(drawable),
-            _ => Draw::Failed,
+            Ok(None) => Draw::Timeout,
+            Err(_) => Draw::Failed,
         }
     }
 }
@@ -99,6 +101,11 @@ mod tests {
         assert!(stale.send(Some(2)).is_err());
         request.prefetch();
         jobs.recv().unwrap().send(None).unwrap();
+        assert!(matches!(request.take(), Draw::Timeout));
+        request.prefetch();
+        jobs.recv().unwrap().send(Some(3)).unwrap();
+        assert!(matches!(request.take(), Draw::Ready(3)));
+        drop(jobs);
         assert!(matches!(request.take(), Draw::Failed));
         assert!(request.pending.is_none());
     }

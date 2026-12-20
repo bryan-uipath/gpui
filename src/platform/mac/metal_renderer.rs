@@ -357,6 +357,12 @@ impl MetalRenderer {
     }
 
     pub fn update_drawable_size(&mut self, size: Size<DevicePixels>) {
+        if self.request.is_some() {
+            let previous = self.layer.drawable_size();
+            if previous.width != size.width.0 as f64 || previous.height != size.height.0 as f64 {
+                self.prepare_next(false);
+            }
+        }
         let size = NSSize {
             width: size.width.0 as f64,
             height: size.height.0 as f64,
@@ -412,13 +418,13 @@ impl MetalRenderer {
     }
 
     pub(super) fn can_draw_early(&self, tick: std::time::Instant) -> bool {
-        !self.presents_with_transaction && !self.deferred
+        self.request.is_some() && !self.presents_with_transaction && !self.deferred
             && self.presented_at.is_none_or(|present| present < tick)
     }
 
     pub(super) fn prepare_next(&mut self, wanted: bool) {
         if let Some(request) = &mut self.request {
-            if wanted && (self.deferred || !self.presents_with_transaction) {
+            if wanted && !self.presents_with_transaction {
                 request.prefetch();
             } else {
                 request.discard();
@@ -426,7 +432,7 @@ impl MetalRenderer {
         }
     }
 
-    pub fn draw(&mut self, scene: &Scene) {
+    pub(super) fn draw(&mut self, scene: &Scene, link_started: bool) {
         let layer = self.layer.clone();
         let viewport_size = layer.drawable_size();
         let viewport_size: Size<DevicePixels> = size(
@@ -434,7 +440,13 @@ impl MetalRenderer {
             (viewport_size.height.ceil() as i32).into(),
         );
         let asked = std::time::Instant::now();
-        let next = self.request.as_mut().map(Request::take);
+        // AppKit must finish the initial draw even if the link never starts.
+        let next = if link_started && !self.presents_with_transaction {
+            self.request.as_mut().map(Request::take)
+        } else {
+            self.prepare_next(false);
+            None
+        };
         let drawable = match &next {
             Some(Draw::Ready(drawable)) => Some(&**drawable),
             Some(_) => None,
@@ -444,7 +456,13 @@ impl MetalRenderer {
         self.counts
             .drawable_wait_us
             .fetch_add(waited, Ordering::Relaxed);
-        self.deferred = matches!(next, Some(Draw::Pending));
+        if matches!(next, Some(Draw::Failed)) {
+            self.request = None;
+        }
+        self.deferred = matches!(next, Some(Draw::Pending | Draw::Timeout | Draw::Failed));
+        if matches!(next, Some(Draw::Timeout)) {
+            self.counts.no_drawable.fetch_add(1, Ordering::Relaxed);
+        }
         if self.deferred {
             return;
         }

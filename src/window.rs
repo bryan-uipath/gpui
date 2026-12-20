@@ -1026,7 +1026,7 @@ impl Window {
             move |request_frame_options| {
                 #[cfg(target_os = "macos")]
                 if request_frame_options.after_input {
-                    let _ = handle.update(&mut cx, |_, window, cx| window.draw_after_input(cx));
+                    handle.update(&mut cx, |_, window, cx| window.draw_after_input(cx)).log_err();
                     return;
                 }
                 let next_frame_callbacks = next_frame_callbacks.take();
@@ -1050,12 +1050,7 @@ impl Window {
                 if invalidator.is_dirty() || request_frame_options.force_render {
                     measure("frame duration", || {
                         handle
-                            .update(&mut cx, |_, window, cx| {
-                                let arena_clear_needed = window.draw(cx);
-                                window.present();
-                                // drop the arena elements after present to reduce latency
-                                arena_clear_needed.clear();
-                            })
+                            .update(&mut cx, |_, window, cx| window.draw_and_present(cx))
                             .log_err();
                     })
                 } else if needs_present {
@@ -1925,7 +1920,8 @@ impl Window {
     }
 
     fn complete_frame(&self) {
-        self.platform_window.prepare_next_frame(self.wants_frame());
+        let keep_alive = self.active.get() && self.last_input_timestamp.get().elapsed() < Duration::from_secs(1);
+        self.platform_window.prepare_next_frame(self.wants_frame() || keep_alive);
         self.platform_window.completed_frame();
     }
 
@@ -3556,14 +3552,19 @@ impl Window {
         }
     }
 
+    fn draw_and_present(&mut self, cx: &mut App) {
+        let arena = self.draw(cx);
+        self.present();
+        // Release arena elements after submission to reduce latency.
+        arena.clear();
+    }
+
     /// Present dirty input in an unused display interval. Animation callbacks stay on the link.
     pub fn draw_after_input(&mut self, cx: &mut App) {
         if early_draw_enabled() && self.invalidator.not_drawing()
             && self.invalidator.is_dirty() && self.platform_window.can_draw_early()
         {
-            let arena = self.draw(cx);
-            self.present();
-            arena.clear();
+            measure("frame duration", || self.draw_and_present(cx));
             self.complete_frame();
         }
     }
@@ -3571,9 +3572,6 @@ impl Window {
     /// Dispatch a given keystroke as though the user had typed it.
     /// You can create a keystroke with Keystroke::parse("").
     pub fn dispatch_keystroke(&mut self, keystroke: Keystroke, cx: &mut App) -> bool {
-        if early_draw_enabled() {
-            self.defer(cx, |window, cx| window.draw_after_input(cx));
-        }
         let keystroke = keystroke.with_simulated_ime();
         let result = self.dispatch_event(
             PlatformInput::KeyDown(KeyDownEvent {
@@ -5140,7 +5138,10 @@ pub fn outline(
     }
 }
 
-pub(crate) fn early_draw_enabled() -> bool {
+/// Whether this process opted into guarded early input draws.
+pub fn early_draw_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| cfg!(target_os = "macos") && std::env::var_os("GPUI_MAC_EARLY_DRAW").is_some())
+    *ENABLED.get_or_init(|| cfg!(target_os = "macos")
+        && std::env::var_os("GPUI_MAC_PREFETCH").is_some()
+        && std::env::var_os("GPUI_MAC_EARLY_DRAW").is_some())
 }

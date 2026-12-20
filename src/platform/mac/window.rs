@@ -399,6 +399,7 @@ struct MacWindowState {
     stepped_at: Option<std::time::Instant>,
     key_down_at: Option<std::time::Instant>,
     steps: u64,
+    in_step: bool,
     renderer: renderer::Renderer,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> crate::DispatchEventResult>>,
@@ -703,6 +704,7 @@ impl MacWindow {
                 stepped_at: None,
                 key_down_at: None,
                 steps: 0,
+                in_step: false,
                 renderer: renderer::new_renderer(
                     renderer_context,
                     native_window as *mut _,
@@ -1485,7 +1487,13 @@ impl PlatformWindow for MacWindow {
 
     fn draw(&self, scene: &crate::Scene) {
         let mut this = self.0.lock();
+        #[cfg(feature = "macos-blade")]
         this.renderer.draw(scene);
+        #[cfg(not(feature = "macos-blade"))]
+        {
+            let running = this.link_started;
+            this.renderer.draw(scene, running);
+        }
     }
 
     #[cfg(not(feature = "macos-blade"))]
@@ -1503,9 +1511,9 @@ impl PlatformWindow for MacWindow {
     #[cfg(not(feature = "macos-blade"))]
     fn can_draw_early(&self) -> bool {
         let this = self.0.lock();
-        this.link_started && this.stepped_at.is_some_and(|tick| {
-            this.renderer.can_draw_early(tick)
-        })
+        this.link_started
+            && !this.in_step
+            && this.stepped_at.is_some_and(|tick| this.renderer.can_draw_early(tick))
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
@@ -2256,9 +2264,12 @@ unsafe extern "C" fn step(view: *mut c_void) {
     sync_present_mode(&mut lock, unsafe { &*view });
 
     if let Some(mut callback) = lock.request_frame_callback.take() {
+        lock.in_step = true;
         drop(lock);
         callback(Default::default());
-        window_state.lock().request_frame_callback = Some(callback);
+        let mut lock = window_state.lock();
+        lock.in_step = false;
+        lock.request_frame_callback = Some(callback);
     }
 }
 
