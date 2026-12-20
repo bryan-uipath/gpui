@@ -497,7 +497,8 @@ impl MetalRenderer {
             }
             drawable
         } else {
-            self.deferred = true;
+            // A failed worker falls back to synchronous drawing. Never retry it indefinitely.
+            self.deferred = self.request.is_some() || !crate::window::prefetch_enabled();
             self.counts.no_drawable.fetch_add(1, Ordering::Relaxed);
             log::error!(
                 "failed to retrieve next drawable, drawable size: {:?}",
