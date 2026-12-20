@@ -1042,9 +1042,12 @@ impl Window {
 
                 // Keep presenting the current scene for 1 extra second since the
                 // last input to prevent the display from underclocking the refresh rate.
+                let skip = skip_clean_frames();
+                #[cfg(target_os = "macos")]
+                let skip = skip && !request_frame_options.latest_dropped;
                 let needs_present = request_frame_options.require_presentation
                     || needs_present.get()
-                    || keep_presenting(active.get(), last_input_timestamp.get(), skip_clean_frames());
+                    || keep_presenting(active.get(), last_input_timestamp.get(), skip);
 
                 if invalidator.is_dirty() || request_frame_options.force_render {
                     measure("frame duration", || {
@@ -5144,7 +5147,7 @@ pub fn outline(
 }
 
 // Re-presenting a clean scene on every tick would consume every early input slot.
-fn skip_clean_frames() -> bool {
+pub(crate) fn skip_clean_frames() -> bool {
     static SKIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *SKIP.get_or_init(|| early_draw_enabled() || metal_flag("GPUI_MAC_SKIP_CLEAN"))
 }

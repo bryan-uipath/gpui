@@ -2269,9 +2269,14 @@ unsafe extern "C" fn step(view: *mut c_void) {
     sync_present_mode(&mut lock, unsafe { &*view });
 
     if let Some(mut callback) = lock.request_frame_callback.take() {
+        let options = RequestFrameOptions {
+            #[cfg(not(feature = "macos-blade"))]
+            latest_dropped: crate::window::skip_clean_frames() && lock.renderer.counts().latest_dropped(),
+            ..Default::default()
+        };
         lock.in_step = true;
         drop(lock);
-        callback(Default::default());
+        callback(options);
         let mut lock = window_state.lock();
         lock.in_step = false;
         lock.request_frame_callback = Some(callback);

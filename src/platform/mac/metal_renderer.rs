@@ -115,6 +115,7 @@ pub(crate) struct FrameCounts {
     /// Of those, shown (Metal gave a presented time) and dropped (none: never on the screen).
     pub(crate) shown: AtomicU64,
     pub(crate) dropped: AtomicU64,
+    last_drop: AtomicU64,
     /// `nextDrawable` gave none.
     pub(crate) no_drawable: AtomicU64,
     /// Time spent in `nextDrawable`, in µs, all told.
@@ -122,6 +123,26 @@ pub(crate) struct FrameCounts {
     /// When a drawable was last shown, in ms after `frame_clock()`; 0: never.
     pub(crate) shown_at_ms: AtomicU64,
 }
+
+impl FrameCounts {
+    pub(super) fn latest_dropped(&self) -> bool {
+        let last = self.last_drop.load(Ordering::Relaxed);
+        last != 0 && last == self.handed.load(Ordering::Relaxed)
+    }
+}
+
+#[test]
+fn late_drop_cannot_retry_a_superseded_frame() {
+    let counts = FrameCounts::default();
+    assert!(!counts.latest_dropped());
+    counts.handed.store(2, Ordering::Relaxed);
+    counts.last_drop.fetch_max(2, Ordering::Relaxed);
+    counts.last_drop.fetch_max(1, Ordering::Relaxed);
+    assert!(counts.latest_dropped());
+    counts.handed.store(3, Ordering::Relaxed);
+    assert!(!counts.latest_dropped());
+}
+
 
 /// The instant `FrameCounts::shown_at_ms` counts from.
 pub(crate) fn frame_clock() -> std::time::Instant {
@@ -504,12 +525,14 @@ impl MetalRenderer {
                     command_buffer.add_completed_handler(&block);
                     // Shown or dropped: a presented time of 0 is a frame never on the screen.
                     let counts = self.counts.clone();
+                    let frame = counts.handed.load(Ordering::Relaxed) + 1;
                     let shown = ConcreteBlock::new(move |drawable: &metal::DrawableRef| {
                         if drawable.presented_time() > 0.0 {
                             counts.shown.fetch_add(1, Ordering::Relaxed);
                             let at = frame_clock().elapsed().as_millis().max(1) as u64;
                             counts.shown_at_ms.store(at, Ordering::Relaxed);
                         } else {
+                            counts.last_drop.fetch_max(frame, Ordering::Relaxed);
                             counts.dropped.fetch_add(1, Ordering::Relaxed);
                         }
                     });

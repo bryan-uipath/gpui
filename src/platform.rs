@@ -454,6 +454,8 @@ impl Tiling {
 pub(crate) struct RequestFrameOptions {
     #[cfg(target_os = "macos")]
     pub(crate) after_input: bool,
+    #[cfg(target_os = "macos")]
+    pub(crate) latest_dropped: bool,
     pub(crate) require_presentation: bool,
     /// Force refresh of all rendering states when true
     pub(crate) force_render: bool,
