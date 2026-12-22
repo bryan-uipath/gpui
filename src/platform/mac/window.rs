@@ -399,6 +399,8 @@ struct MacWindowState {
     stepped_at: Option<std::time::Instant>,
     key_down_at: Option<std::time::Instant>,
     steps: u64,
+    in_step: bool,
+    activating: bool,
     renderer: renderer::Renderer,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> crate::DispatchEventResult>>,
@@ -501,6 +503,8 @@ impl MacWindowState {
     }
 
     fn stop_display_link(&mut self) {
+        #[cfg(not(feature = "macos-blade"))]
+        self.renderer.prepare_next(false);
         self.display_link = None;
         self.link_started = false;
     }
@@ -701,6 +705,8 @@ impl MacWindow {
                 stepped_at: None,
                 key_down_at: None,
                 steps: 0,
+                in_step: false,
+                activating: false,
                 renderer: renderer::new_renderer(
                     renderer_context,
                     native_window as *mut _,
@@ -1483,7 +1489,34 @@ impl PlatformWindow for MacWindow {
 
     fn draw(&self, scene: &crate::Scene) {
         let mut this = self.0.lock();
+        #[cfg(feature = "macos-blade")]
         this.renderer.draw(scene);
+        #[cfg(not(feature = "macos-blade"))]
+        {
+            let allow_async = this.link_started && !this.activating;
+            this.renderer.draw(scene, allow_async);
+        }
+    }
+
+    #[cfg(not(feature = "macos-blade"))]
+    fn presentation_deferred(&self) -> bool {
+        self.0.lock().renderer.deferred
+    }
+
+    #[cfg(not(feature = "macos-blade"))]
+    fn prepare_next_frame(&self, wanted: bool) {
+        let mut this = self.0.lock();
+        let running = this.link_started;
+        this.renderer.prepare_next(wanted && running);
+    }
+
+    #[cfg(not(feature = "macos-blade"))]
+    fn can_draw_early(&self) -> bool {
+        let this = self.0.lock();
+        this.link_started
+            && !this.activating
+            && !this.in_step
+            && this.stepped_at.is_some_and(|tick| this.renderer.can_draw_early(tick))
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
@@ -1656,11 +1689,29 @@ extern "C" fn dealloc_view(this: &Object, _: Sel) {
 }
 
 extern "C" fn handle_key_equivalent(this: &Object, _: Sel, native_event: id) -> BOOL {
-    handle_key_event(this, native_event, true)
+    let handled = handle_key_event(this, native_event, true);
+    if handled == YES {
+        draw_after_input(this);
+    }
+    handled
 }
 
 extern "C" fn handle_key_down(this: &Object, _: Sel, native_event: id) {
     handle_key_event(this, native_event, false);
+    draw_after_input(this);
+}
+
+// Wait until AppKit's text input handler has also finished.
+fn draw_after_input(this: &Object) {
+    if !crate::window::early_draw_enabled() {
+        return;
+    }
+    let state = unsafe { get_window_state(this) };
+    let callback = state.lock().request_frame_callback.take();
+    if let Some(mut callback) = callback {
+        callback(RequestFrameOptions { after_input: true, ..Default::default() });
+        state.lock().request_frame_callback = Some(callback);
+    }
 }
 
 extern "C" fn handle_key_up(this: &Object, _: Sel, native_event: id) {
@@ -2054,10 +2105,12 @@ extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) 
                     let view = lock.native_view;
                     sync_present_mode(&mut lock, unsafe { view.as_ref() });
                 }
+                lock.activating = true;
                 drop(lock);
                 callback(Default::default());
 
                 let mut lock = window_state.lock();
+                lock.activating = false;
                 lock.request_frame_callback = Some(callback);
                 // None, or one that failed to start (a display change): another now.
                 if lock.display_link.is_none() || !lock.link_started {
@@ -2216,9 +2269,17 @@ unsafe extern "C" fn step(view: *mut c_void) {
     sync_present_mode(&mut lock, unsafe { &*view });
 
     if let Some(mut callback) = lock.request_frame_callback.take() {
+        let options = RequestFrameOptions {
+            #[cfg(not(feature = "macos-blade"))]
+            latest_dropped: crate::window::skip_clean_frames() && lock.renderer.counts().latest_dropped(),
+            ..Default::default()
+        };
+        lock.in_step = true;
         drop(lock);
-        callback(Default::default());
-        window_state.lock().request_frame_callback = Some(callback);
+        callback(options);
+        let mut lock = window_state.lock();
+        lock.in_step = false;
+        lock.request_frame_callback = Some(callback);
     }
 }
 

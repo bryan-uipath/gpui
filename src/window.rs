@@ -1024,6 +1024,11 @@ impl Window {
             let next_frame_callbacks = next_frame_callbacks.clone();
             let last_input_timestamp = last_input_timestamp.clone();
             move |request_frame_options| {
+                #[cfg(target_os = "macos")]
+                if request_frame_options.after_input {
+                    handle.update(&mut cx, |_, window, cx| window.draw_after_input(cx)).log_err();
+                    return;
+                }
                 let next_frame_callbacks = next_frame_callbacks.take();
                 if !next_frame_callbacks.is_empty() {
                     handle
@@ -1037,20 +1042,17 @@ impl Window {
 
                 // Keep presenting the current scene for 1 extra second since the
                 // last input to prevent the display from underclocking the refresh rate.
+                let skip = skip_clean_frames();
+                #[cfg(target_os = "macos")]
+                let skip = skip && !request_frame_options.latest_dropped;
                 let needs_present = request_frame_options.require_presentation
                     || needs_present.get()
-                    || (active.get()
-                        && last_input_timestamp.get().elapsed() < Duration::from_secs(1));
+                    || keep_presenting(active.get(), last_input_timestamp.get(), skip);
 
                 if invalidator.is_dirty() || request_frame_options.force_render {
                     measure("frame duration", || {
                         handle
-                            .update(&mut cx, |_, window, cx| {
-                                let arena_clear_needed = window.draw(cx);
-                                window.present();
-                                // drop the arena elements after present to reduce latency
-                                arena_clear_needed.clear();
-                            })
+                            .update(&mut cx, |_, window, cx| window.draw_and_present(cx))
                             .log_err();
                     })
                 } else if needs_present {
@@ -1920,6 +1922,10 @@ impl Window {
     }
 
     fn complete_frame(&self) {
+        if prefetch_enabled() {
+            let keep_alive = keep_presenting(self.active.get(), self.last_input_timestamp.get(), skip_clean_frames());
+            self.platform_window.prepare_next_frame(self.wants_frame() || keep_alive);
+        }
         self.platform_window.completed_frame();
     }
 
@@ -2021,7 +2027,11 @@ impl Window {
     #[profiling::function]
     fn present(&self) {
         self.platform_window.draw(&self.rendered_frame.scene);
-        self.needs_present.set(false);
+        // Preserve the old keepalive retry window if synchronous acquisition failed.
+        let retry = prefetch_enabled()
+            || (skip_clean_frames()
+                && keep_presenting(self.active.get(), self.last_input_timestamp.get(), false));
+        self.needs_present.set(retry && self.platform_window.presentation_deferred());
         profiling::finish_frame!();
     }
 
@@ -3547,6 +3557,23 @@ impl Window {
                 .cursor_style(self)
                 .unwrap_or(CursorStyle::Arrow);
             cx.platform.set_cursor_style(style);
+        }
+    }
+
+    fn draw_and_present(&mut self, cx: &mut App) {
+        let arena = self.draw(cx);
+        self.present();
+        // Release arena elements after submission to reduce latency.
+        arena.clear();
+    }
+
+    /// Present dirty input in an unused display interval. Animation callbacks stay on the link.
+    pub fn draw_after_input(&mut self, cx: &mut App) {
+        if early_draw_enabled() && self.invalidator.not_drawing()
+            && self.invalidator.is_dirty() && self.platform_window.can_draw_early()
+        {
+            measure("frame duration", || self.draw_and_present(cx));
+            self.complete_frame();
         }
     }
 
@@ -5117,4 +5144,40 @@ pub fn outline(
         border_color: border_color.into(),
         border_style,
     }
+}
+
+// Re-presenting a clean scene on every tick would consume every early input slot.
+pub(crate) fn skip_clean_frames() -> bool {
+    static SKIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SKIP.get_or_init(|| early_draw_enabled() || metal_flag("GPUI_MAC_SKIP_CLEAN"))
+}
+
+fn keep_presenting(active: bool, input: Instant, skip_clean: bool) -> bool {
+    active && !skip_clean && input.elapsed() < Duration::from_secs(1)
+}
+
+pub(crate) fn prefetch_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| metal_flag("GPUI_MAC_PREFETCH"))
+}
+
+fn metal_flag(name: &str) -> bool {
+    cfg!(all(target_os = "macos", not(feature = "macos-blade")))
+        && std::env::var_os(name).is_some()
+}
+
+/// Whether this process opted into guarded early input draws.
+pub fn early_draw_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| prefetch_enabled() && std::env::var_os("GPUI_MAC_EARLY_DRAW").is_some())
+}
+
+#[test]
+fn clean_frame_suppression_preserves_idle_and_inactive_behavior() {
+    let now = Instant::now();
+    assert!(keep_presenting(true, now, false));
+    assert!(!keep_presenting(true, now, true));
+    assert!(!keep_presenting(false, now, false));
+    assert!(!keep_presenting(false, now, true));
+    assert!(!keep_presenting(true, now - Duration::from_secs(2), false));
 }

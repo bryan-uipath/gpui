@@ -1,4 +1,5 @@
 // Modified from zed-industries/zed@69e21302 (crates/gpui): BGRA surfaces; alpha blends "over", not added up.
+use super::drawable_request::{Draw, Request};
 use super::metal_atlas::MetalAtlas;
 use crate::{
     AtlasTextureId, Background, Bounds, ContentMask, DevicePixels, MonochromeSprite, PaintSurface,
@@ -114,6 +115,7 @@ pub(crate) struct FrameCounts {
     /// Of those, shown (Metal gave a presented time) and dropped (none: never on the screen).
     pub(crate) shown: AtomicU64,
     pub(crate) dropped: AtomicU64,
+    last_drop: AtomicU64,
     /// `nextDrawable` gave none.
     pub(crate) no_drawable: AtomicU64,
     /// Time spent in `nextDrawable`, in µs, all told.
@@ -121,6 +123,26 @@ pub(crate) struct FrameCounts {
     /// When a drawable was last shown, in ms after `frame_clock()`; 0: never.
     pub(crate) shown_at_ms: AtomicU64,
 }
+
+impl FrameCounts {
+    pub(super) fn latest_dropped(&self) -> bool {
+        let last = self.last_drop.load(Ordering::Relaxed);
+        last != 0 && last == self.handed.load(Ordering::Relaxed)
+    }
+}
+
+#[test]
+fn late_drop_cannot_retry_a_superseded_frame() {
+    let counts = FrameCounts::default();
+    assert!(!counts.latest_dropped());
+    counts.handed.store(2, Ordering::Relaxed);
+    counts.last_drop.fetch_max(2, Ordering::Relaxed);
+    counts.last_drop.fetch_max(1, Ordering::Relaxed);
+    assert!(counts.latest_dropped());
+    counts.handed.store(3, Ordering::Relaxed);
+    assert!(!counts.latest_dropped());
+}
+
 
 /// The instant `FrameCounts::shown_at_ms` counts from.
 pub(crate) fn frame_clock() -> std::time::Instant {
@@ -131,6 +153,8 @@ pub(crate) fn frame_clock() -> std::time::Instant {
 pub(crate) struct MetalRenderer {
     device: metal::Device,
     layer: metal::MetalLayer,
+    request: Option<Request>,
+    pub(super) deferred: bool,
     presents_with_transaction: bool,
     /// When a drawable was last handed to Metal to present. None: never.
     presented_at: Option<std::time::Instant>,
@@ -179,8 +203,10 @@ impl MetalRenderer {
         layer.set_pixel_format(MTLPixelFormat::BGRA8Unorm);
         layer.set_opaque(false);
         layer.set_maximum_drawable_count(3);
+        let prefetch = crate::window::prefetch_enabled();
+        let timeout = if prefetch { YES } else { NO };
         unsafe {
-            let _: () = msg_send![&*layer, setAllowsNextDrawableTimeout: NO];
+            let _: () = msg_send![&*layer, setAllowsNextDrawableTimeout: timeout];
             let _: () = msg_send![&*layer, setNeedsDisplayOnBoundsChange: YES];
             let _: () = msg_send![
                 &*layer,
@@ -291,6 +317,12 @@ impl MetalRenderer {
 
         Self {
             device,
+            request: if prefetch {
+                Request::new(layer.clone()).map_err(|e| log::error!("drawable worker: {e}")).ok()
+            } else {
+                None
+            },
+            deferred: false,
             layer,
             presents_with_transaction: false,
             presented_at: None,
@@ -346,6 +378,12 @@ impl MetalRenderer {
     }
 
     pub fn update_drawable_size(&mut self, size: Size<DevicePixels>) {
+        if self.request.is_some() {
+            let previous = self.layer.drawable_size();
+            if previous.width != size.width.0 as f64 || previous.height != size.height.0 as f64 {
+                self.prepare_next(false);
+            }
+        }
         let size = NSSize {
             width: size.width.0 as f64,
             height: size.height.0 as f64,
@@ -400,7 +438,22 @@ impl MetalRenderer {
         // nothing to do
     }
 
-    pub fn draw(&mut self, scene: &Scene) {
+    pub(super) fn can_draw_early(&self, tick: std::time::Instant) -> bool {
+        self.request.is_some() && !self.presents_with_transaction && !self.deferred
+            && self.presented_at.is_none_or(|present| present < tick)
+    }
+
+    pub(super) fn prepare_next(&mut self, wanted: bool) {
+        if let Some(request) = &mut self.request {
+            if wanted && !self.presents_with_transaction {
+                request.prefetch();
+            } else {
+                request.discard();
+            }
+        }
+    }
+
+    pub(super) fn draw(&mut self, scene: &Scene, allow_async: bool) {
         let layer = self.layer.clone();
         let viewport_size = layer.drawable_size();
         let viewport_size: Size<DevicePixels> = size(
@@ -408,14 +461,44 @@ impl MetalRenderer {
             (viewport_size.height.ceil() as i32).into(),
         );
         let asked = std::time::Instant::now();
-        let next = layer.next_drawable();
+        // AppKit must finish the initial draw even if the link never starts.
+        let next = if allow_async && !self.presents_with_transaction {
+            self.request.as_mut().map(Request::take)
+        } else {
+            self.prepare_next(false);
+            None
+        };
+        let drawable = match &next {
+            Some(Draw::Ready(drawable)) => Some(&**drawable),
+            Some(_) => None,
+            None => layer.next_drawable(),
+        };
         let waited = asked.elapsed().as_micros() as u64;
         self.counts
             .drawable_wait_us
             .fetch_add(waited, Ordering::Relaxed);
-        let drawable = if let Some(drawable) = next {
+        if matches!(next, Some(Draw::Failed)) {
+            self.request = None;
+        }
+        self.deferred = matches!(next, Some(Draw::Pending | Draw::Timeout | Draw::Failed));
+        if matches!(next, Some(Draw::Timeout)) {
+            self.counts.no_drawable.fetch_add(1, Ordering::Relaxed);
+        }
+        if self.deferred {
+            return;
+        }
+        let drawable = if let Some(drawable) = drawable {
+            // A resize can overtake the worker. Never present the old dimensions.
+            if next.is_some() && (drawable.texture().width() != viewport_size.width.0 as u64
+                || drawable.texture().height() != viewport_size.height.0 as u64)
+            {
+                self.deferred = true;
+                return;
+            }
             drawable
         } else {
+            // A failed worker falls back to synchronous drawing. Never retry it indefinitely.
+            self.deferred = self.request.is_some() || !crate::window::prefetch_enabled();
             self.counts.no_drawable.fetch_add(1, Ordering::Relaxed);
             log::error!(
                 "failed to retrieve next drawable, drawable size: {:?}",
@@ -443,12 +526,14 @@ impl MetalRenderer {
                     command_buffer.add_completed_handler(&block);
                     // Shown or dropped: a presented time of 0 is a frame never on the screen.
                     let counts = self.counts.clone();
+                    let frame = counts.handed.load(Ordering::Relaxed) + 1;
                     let shown = ConcreteBlock::new(move |drawable: &metal::DrawableRef| {
                         if drawable.presented_time() > 0.0 {
                             counts.shown.fetch_add(1, Ordering::Relaxed);
                             let at = frame_clock().elapsed().as_millis().max(1) as u64;
                             counts.shown_at_ms.store(at, Ordering::Relaxed);
                         } else {
+                            counts.last_drop.fetch_max(frame, Ordering::Relaxed);
                             counts.dropped.fetch_add(1, Ordering::Relaxed);
                         }
                     });
