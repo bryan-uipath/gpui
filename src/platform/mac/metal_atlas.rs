@@ -59,7 +59,8 @@ impl PlatformAtlas for MetalAtlas {
 
     fn remove(&self, key: &AtlasKey) {
         let mut lock = self.0.lock();
-        let Some(id) = lock.tiles_by_key.get(key).map(|v| v.texture_id) else {
+        // Gone at once, its texture shared or not: an image's id is never used again.
+        let Some(id) = lock.tiles_by_key.remove(key).map(|v| v.texture_id) else {
             return;
         };
 
@@ -81,7 +82,6 @@ impl PlatformAtlas for MetalAtlas {
 
             if texture.is_unreferenced() {
                 textures.free_list.push(id.index as usize);
-                lock.tiles_by_key.remove(key);
             } else {
                 *texture_slot = Some(texture);
             }
@@ -279,3 +279,53 @@ impl From<etagere::Rectangle> for Bounds<DevicePixels> {
 struct AssertSend<T>(T);
 
 unsafe impl<T> Send for AssertSend<T> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ImageId, RenderImageParams};
+
+    fn key(id: usize) -> AtlasKey {
+        RenderImageParams {
+            image_id: ImageId(id),
+            frame_index: 0,
+        }
+        .into()
+    }
+
+    fn insert(atlas: &MetalAtlas, id: usize) -> AtlasTile {
+        let size = Size {
+            width: DevicePixels(8),
+            height: DevicePixels(8),
+        };
+        atlas
+            .get_or_insert_with(&key(id), &mut || {
+                Ok(Some((size, Cow::Owned(vec![0; 8 * 8 * 4]))))
+            })
+            .expect("allocated")
+            .expect("a tile")
+    }
+
+    /// Images that share a texture: each one removed leaves no key behind, and removing it again
+    /// does not count against the ones still there.
+    #[test]
+    fn a_removed_image_leaves_no_key_while_its_texture_is_shared() {
+        let Some(device) = Device::system_default() else {
+            return;
+        };
+        let atlas = MetalAtlas::new(device);
+        let kept = insert(&atlas, 0);
+        for id in 1..100 {
+            assert_eq!(insert(&atlas, id).texture_id, kept.texture_id);
+            atlas.remove(&key(id));
+            atlas.remove(&key(id));
+        }
+        assert_eq!(atlas.0.lock().tiles_by_key.len(), 1);
+        // The kept image's texture is still there; it goes with its last image.
+        atlas.metal_texture(kept.texture_id);
+        atlas.remove(&key(0));
+        let lock = atlas.0.lock();
+        assert!(lock.tiles_by_key.is_empty());
+        assert!(lock.polychrome_textures.textures[kept.texture_id.index as usize].is_none());
+    }
+}
